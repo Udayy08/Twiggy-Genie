@@ -4,7 +4,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine
-from app.models import Dish, Restaurant
+from app.models import Dish, Restaurant, User  # noqa: F401
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 

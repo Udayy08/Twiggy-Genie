@@ -1,10 +1,26 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+
+import app.models  # noqa: F401
+from app.api.eval import router as eval_router
+from app.database import Base, engine
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    yield
+
 
 app = FastAPI(
     title="Twiggy Genie Commerce API",
     description="Commerce backend for the Twiggy Genie MCP food-ordering agent.",
     version="0.1.0",
+    lifespan=lifespan,
 )
+
+app.include_router(eval_router)
 
 
 @app.get("/health", tags=["Health"])
