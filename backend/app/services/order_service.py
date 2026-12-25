@@ -23,6 +23,20 @@ DEFAULT_CONFIRMATION_TTL_MINUTES = 10
 DEFAULT_DELIVERY_FEE = 0
 HIGH_VALUE_THRESHOLD_INR = 2000
 
+NEXT_ORDER_STATUS: dict[str, str] = {
+    "PLACED": "ACCEPTED",
+    "ACCEPTED": "PREPARING",
+    "PREPARING": "OUT_FOR_DELIVERY",
+    "OUT_FOR_DELIVERY": "DELIVERED",
+}
+STATUS_TIMESTAMP_FIELD: dict[str, str] = {
+    "ACCEPTED": "accepted_at",
+    "PREPARING": "preparing_at",
+    "OUT_FOR_DELIVERY": "out_for_delivery_at",
+    "DELIVERED": "delivered_at",
+}
+CANCELLABLE_STATUSES = frozenset({"PLACED", "ACCEPTED"})
+
 
 class OrderValidationError(Exception):
     """Raised when the cart cannot be previewed or placed due to invalid/unsafe state."""
@@ -430,3 +444,170 @@ def place_order(
         .options(selectinload(Order.items))
         .where(Order.id == order.id)
     )  # type: ignore[return-value]
+
+
+def get_order_for_user(db: Session, user: User, order_id: str) -> Order:
+    """Return a single order owned by the authenticated user."""
+    order = db.scalar(
+        select(Order)
+        .options(selectinload(Order.items))
+        .where(Order.id == order_id, Order.user_id == user.id)
+    )
+    if order is None:
+        raise OrderNotFoundError(f"Order '{order_id}' not found.")
+    return order
+
+
+def list_orders_for_user(db: Session, user: User) -> list[Order]:
+    """Return all orders owned by the authenticated user, newest first."""
+    return list(
+        db.scalars(
+            select(Order)
+            .options(selectinload(Order.items))
+            .where(Order.user_id == user.id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+        ).all()
+    )
+
+
+def advance_order_status(db: Session, user: User, order_id: str) -> Order:
+    """Advance an owned order by exactly one valid forward lifecycle step."""
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == order_id, Order.user_id == user.id)
+        .with_for_update()
+    )
+    if order is None:
+        raise OrderNotFoundError(f"Order '{order_id}' not found.")
+
+    next_status = NEXT_ORDER_STATUS.get(order.status)
+    if next_status is None:
+        raise OrderConflictError(
+            f"Order '{order_id}' is in terminal status '{order.status}' and cannot be advanced."
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    ts_field = STATUS_TIMESTAMP_FIELD[next_status]
+    res = db.execute(
+        update(Order)
+        .where(
+            Order.id == order.id,
+            Order.user_id == user.id,
+            Order.status == order.status,
+        )
+        .values(**{"status": next_status, ts_field: now_utc})
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        raise OrderConflictError(
+            f"Order '{order_id}' status changed concurrently; please retry."
+        )
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.expire(order)
+    return get_order_for_user(db, user, order.id)
+
+
+def cancel_order(
+    db: Session,
+    user: User,
+    order_id: str,
+    *,
+    reason: str | None = None,
+) -> Order:
+    """Cancel an owned order if it is in PLACED or ACCEPTED status."""
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == order_id, Order.user_id == user.id)
+        .with_for_update()
+    )
+    if order is None:
+        raise OrderNotFoundError(f"Order '{order_id}' not found.")
+
+    if order.status not in CANCELLABLE_STATUSES:
+        raise OrderConflictError(
+            f"Order '{order_id}' cannot be cancelled in status '{order.status}'."
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    res = db.execute(
+        update(Order)
+        .where(
+            Order.id == order.id,
+            Order.user_id == user.id,
+            Order.status.in_(CANCELLABLE_STATUSES),
+        )
+        .values(
+            status="CANCELLED",
+            cancelled_at=now_utc,
+            cancellation_reason=reason,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        raise OrderConflictError(
+            f"Order '{order_id}' is no longer eligible for cancellation."
+        )
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.expire(order)
+    return get_order_for_user(db, user, order.id)
+
+
+def simulate_user_orders(db: Session, user: User) -> tuple[int, list[Order]]:
+    """Advance every eligible order owned by the user by exactly one lifecycle step."""
+    eligible_statuses = tuple(NEXT_ORDER_STATUS.keys())
+    orders = list(
+        db.scalars(
+            select(Order)
+            .where(Order.user_id == user.id, Order.status.in_(eligible_statuses))
+            .order_by(Order.id.asc())
+            .with_for_update()
+        ).all()
+    )
+
+    if not orders:
+        return 0, list_orders_for_user(db, user)
+
+    now_utc = datetime.now(timezone.utc)
+    advanced_count = 0
+    try:
+        for order in orders:
+            next_status = NEXT_ORDER_STATUS.get(order.status)
+            if next_status is None:
+                continue
+            ts_field = STATUS_TIMESTAMP_FIELD[next_status]
+            res = db.execute(
+                update(Order)
+                .where(
+                    Order.id == order.id,
+                    Order.user_id == user.id,
+                    Order.status == order.status,
+                )
+                .values(**{"status": next_status, ts_field: now_utc})
+                .execution_options(synchronize_session=False)
+            )
+            if res.rowcount != 1:
+                db.rollback()
+                raise OrderConflictError(
+                    f"Order '{order.id}' status changed concurrently during simulation."
+                )
+            advanced_count += 1
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    for order in orders:
+        db.expire(order)
+    return advanced_count, list_orders_for_user(db, user)

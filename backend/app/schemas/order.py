@@ -72,7 +72,7 @@ class OrderItemResponse(BaseModel):
 
 
 class OrderResponse(BaseModel):
-    """Placed order response with frozen totals, ETA, and item breakdown."""
+    """Placed order response with frozen totals, ETA, lifecycle timestamps, and items."""
 
     id: str
     restaurant_id: str | None
@@ -87,3 +87,31 @@ class OrderResponse(BaseModel):
     delivery_fee: int = Field(..., ge=0)
     total_amount: int = Field(..., ge=0)
     created_at: datetime
+    accepted_at: datetime | None = None
+    preparing_at: datetime | None = None
+    out_for_delivery_at: datetime | None = None
+    delivered_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    cancellation_reason: str | None = None
+    updated_at: datetime | None = None
+
+
+class CancelOrderRequest(BaseModel):
+    """Optional request payload for cancelling an eligible order."""
+
+    reason: str | None = Field(default=None, max_length=255)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class OrderSimulatorResponse(BaseModel):
+    """Summary of orders advanced by one lifecycle step."""
+
+    advanced_count: int = Field(..., ge=0)
+    orders: list[OrderResponse]
