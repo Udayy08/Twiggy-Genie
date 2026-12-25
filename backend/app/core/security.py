@@ -22,6 +22,28 @@ def hash_access_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def authenticate_bearer_token(raw_token: str, db: Session) -> User:
+    """Validate a raw Bearer token and return the active User or raise HTTP 401."""
+    cleaned_token = raw_token.strip()
+    if not cleaned_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid authentication credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token_hash = hash_access_token(cleaned_token)
+    user = db.scalar(select(User).where(User.token_hash == token_hash))
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or inactive authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return user
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
@@ -34,21 +56,4 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    raw_token = credentials.credentials.strip()
-    if not raw_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid authentication credentials.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    token_hash = hash_access_token(raw_token)
-    user = db.scalar(select(User).where(User.token_hash == token_hash))
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or inactive authentication token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    return user
+    return authenticate_bearer_token(credentials.credentials, db)

@@ -8,12 +8,14 @@ from app.api.eval import router as eval_router
 from app.api.orders import router as orders_router
 from app.api.restaurants import router as restaurants_router
 from app.database import Base, engine
+from app.mcp import create_mcp_asgi_app, mcp
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
-    yield
+    async with mcp.session_manager.run():
+        yield
 
 
 app = FastAPI(
@@ -27,6 +29,7 @@ app.include_router(eval_router)
 app.include_router(restaurants_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.mount("/mcp", create_mcp_asgi_app())
 
 
 @app.get("/health", tags=["Health"])
