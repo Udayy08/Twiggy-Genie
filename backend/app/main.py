@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 import app.models  # noqa: F401
+from app.api.cart import router as cart_router
 from app.api.eval import router as eval_router
 from app.api.restaurants import router as restaurants_router
 from app.database import Base, engine
@@ -23,6 +24,7 @@ app = FastAPI(
 
 app.include_router(eval_router)
 app.include_router(restaurants_router)
+app.include_router(cart_router)
 
 
 @app.get("/health", tags=["Health"])

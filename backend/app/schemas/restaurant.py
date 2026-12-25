@@ -58,3 +58,15 @@ class DishResponse(BaseModel):
     price: int
     prep_minutes: int
     rating: float
+
+
+class RestaurantMenuResponse(BaseModel):
+    """Filtered menu response for a specific restaurant."""
+
+    restaurant_id: str
+    restaurant_name: str
+    city: str
+    cuisine: str
+    is_open: bool
+    dishes: list[DishResponse]
+    total: int = Field(..., ge=0)

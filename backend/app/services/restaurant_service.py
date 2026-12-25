@@ -99,3 +99,43 @@ def search_restaurants(
         )
         for restaurant, min_prep_minutes in rows
     ]
+
+
+def get_restaurant_menu(
+    db: Session,
+    user: User,
+    restaurant_id: str,
+    max_price: int | None = None,
+    diet: str | None = None,
+    allergens: list[str] | None = None,
+) -> tuple[Restaurant, list[Dish]] | None:
+    """Fetch a restaurant and its eligible dishes filtered by diner diet, allergens, and max_price."""
+    restaurant = db.get(Restaurant, restaurant_id)
+    if restaurant is None:
+        return None
+
+    effective_diet = diet if diet is not None else user.diet
+    effective_allergens = allergens if allergens is not None else (user.allergens or [])
+
+    conditions: list[ColumnElement[bool]] = [
+        Dish.restaurant_id == restaurant_id,
+    ]
+
+    diet_filter = _diet_condition(effective_diet)
+    if diet_filter is not None:
+        conditions.append(diet_filter)
+
+    allergen_filter = _allergen_exclusion_condition(effective_allergens)
+    if allergen_filter is not None:
+        conditions.append(allergen_filter)
+
+    if max_price is not None:
+        conditions.append(Dish.price <= max_price)
+
+    stmt = (
+        select(Dish)
+        .where(*conditions)
+        .order_by(Dish.rating.desc(), Dish.id.asc())
+    )
+    dishes = list(db.scalars(stmt).all())
+    return restaurant, dishes
