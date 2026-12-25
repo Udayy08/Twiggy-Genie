@@ -6,6 +6,7 @@ from app.schemas.cart import (
     UpdateCartItemRequest,
 )
 from app.schemas.eval import DietType, EvalTokenRequest, EvalTokenResponse
+from app.schemas.order import OrderPreviewRequest, OrderPreviewResponse
 from app.schemas.restaurant import (
     DishResponse,
     RestaurantMenuResponse,
@@ -23,6 +24,8 @@ __all__ = [
     "DishResponse",
     "EvalTokenRequest",
     "EvalTokenResponse",
+    "OrderPreviewRequest",
+    "OrderPreviewResponse",
     "RestaurantMenuResponse",
     "RestaurantResponse",
     "RestaurantSearchParams",
