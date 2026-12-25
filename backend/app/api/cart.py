@@ -3,14 +3,13 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
 from app.database import get_db
-from app.models.cart import Cart
 from app.models.user import User
 from app.schemas.cart import (
     AddCartItemRequest,
-    CartItemResponse,
     CartResponse,
     UpdateCartItemRequest,
 )
+from app.schemas.serializers import serialize_cart
 from app.services.cart_service import (
     CartConflictError,
     CartNotFoundError,
@@ -23,42 +22,6 @@ from app.services.cart_service import (
 )
 
 router = APIRouter(prefix="/api/cart", tags=["Cart"])
-
-
-def _to_cart_response(cart: Cart) -> CartResponse:
-    items: list[CartItemResponse] = []
-    total_items = 0
-    subtotal = 0
-
-    for item in cart.items:
-        line_total = item.unit_price * item.quantity
-        total_items += item.quantity
-        subtotal += line_total
-        items.append(
-            CartItemResponse(
-                id=item.id,
-                dish_id=item.dish_id,
-                dish_name=item.dish.name,
-                quantity=item.quantity,
-                unit_price=item.unit_price,
-                line_total=line_total,
-                diner_type=item.diner_type,  # type: ignore[arg-type]
-                diner_name=item.diner_name,
-                diet=item.diet,  # type: ignore[arg-type]
-                allergens=list(item.allergens or []),
-                max_spice_level=item.max_spice_level,
-            )
-        )
-
-    return CartResponse(
-        cart_id=cart.id,
-        restaurant_id=cart.restaurant_id,
-        restaurant_name=cart.restaurant.name if cart.restaurant is not None else None,
-        status=cart.status,
-        items=items,
-        total_items=total_items,
-        subtotal=subtotal,
-    )
 
 
 def _handle_cart_error(exc: Exception) -> HTTPException:
@@ -81,7 +44,7 @@ def view_cart(
 ) -> CartResponse:
     """Return the authenticated user's active cart."""
     cart = get_or_create_active_cart(db, current_user)
-    return _to_cart_response(cart)
+    return serialize_cart(cart)
 
 
 @router.post("/items", response_model=CartResponse)
@@ -95,7 +58,7 @@ def add_item(
         cart = add_cart_item(db, current_user, payload)
     except (CartNotFoundError, CartConflictError, CartValidationError) as exc:
         raise _handle_cart_error(exc) from exc
-    return _to_cart_response(cart)
+    return serialize_cart(cart)
 
 
 @router.patch("/items/{item_id}", response_model=CartResponse)
@@ -110,7 +73,7 @@ def update_item(
         cart = update_cart_item_quantity(db, current_user, item_id, payload.quantity)
     except (CartNotFoundError, CartValidationError) as exc:
         raise _handle_cart_error(exc) from exc
-    return _to_cart_response(cart)
+    return serialize_cart(cart)
 
 
 @router.delete("/items/{item_id}", response_model=CartResponse)
@@ -124,7 +87,7 @@ def delete_item(
         cart = remove_cart_item(db, current_user, item_id)
     except CartNotFoundError as exc:
         raise _handle_cart_error(exc) from exc
-    return _to_cart_response(cart)
+    return serialize_cart(cart)
 
 
 @router.delete("", response_model=CartResponse)
@@ -134,4 +97,4 @@ def clear_user_cart(
 ) -> CartResponse:
     """Clear all items from the user's active cart."""
     cart = clear_cart(db, current_user)
-    return _to_cart_response(cart)
+    return serialize_cart(cart)

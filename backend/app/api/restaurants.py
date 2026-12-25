@@ -7,11 +7,11 @@ from app.models.user import User
 from app.schemas.cart import DinerType, validate_supported_allergens
 from app.schemas.eval import DietType
 from app.schemas.restaurant import (
-    DishResponse,
     RestaurantMenuResponse,
     RestaurantSearchParams,
     RestaurantSearchResponse,
 )
+from app.schemas.serializers import serialize_restaurant_menu
 from app.services.restaurant_service import (
     get_restaurant_menu,
     search_restaurants_with_eta,
@@ -84,13 +84,4 @@ def get_menu(
         )
 
     restaurant, dishes = result
-    dish_responses = [DishResponse.model_validate(dish) for dish in dishes]
-    return RestaurantMenuResponse(
-        restaurant_id=restaurant.id,
-        restaurant_name=restaurant.name,
-        city=restaurant.city,
-        cuisine=restaurant.cuisine,
-        is_open=restaurant.is_open,
-        dishes=dish_responses,
-        total=len(dish_responses),
-    )
+    return serialize_restaurant_menu(restaurant, dishes)

@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
 import json
 import tempfile
 import unittest
@@ -426,8 +425,15 @@ class TestMCPFoundation(unittest.TestCase):
         veg_session = self._init_mcp_session(veg_token)
         nonveg_session = self._init_mcp_session(nonveg_token)
 
-        def _call(token: str, session_id: str) -> list[str]:
-            resp = self.client.post(
+        results: dict[int, list[str]] = {}
+
+        async def _call(
+            idx: int,
+            http_client: httpx2.AsyncClient,
+            token: str,
+            session_id: str,
+        ):
+            resp = await http_client.post(
                 "/mcp",
                 headers={
                     **MCP_HEADERS_BASE,
@@ -436,7 +442,7 @@ class TestMCPFoundation(unittest.TestCase):
                 },
                 json={
                     "jsonrpc": "2.0",
-                    "id": 99,
+                    "id": idx + 100,
                     "method": "tools/call",
                     "params": {
                         "name": "search_restaurants",
@@ -445,21 +451,29 @@ class TestMCPFoundation(unittest.TestCase):
                 },
             )
             self.assertEqual(resp.status_code, 200)
-            return [
+            results[idx] = [
                 r["id"]
                 for r in resp.json()["result"]["structuredContent"]["restaurants"]
             ]
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = [
-                pool.submit(_call, veg_token, veg_session)
-                if i % 2 == 0
-                else pool.submit(_call, nonveg_token, nonveg_session)
-                for i in range(6)
-            ]
-            for i, fut in enumerate(futures):
-                expected = ["R1"] if i % 2 == 0 else ["R2", "R1"]
-                self.assertEqual(fut.result(), expected)
+        async def _run():
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://127.0.0.1:8000",
+            ) as http_client:
+                async with anyio.create_task_group() as tg:
+                    for i in range(6):
+                        if i % 2 == 0:
+                            tg.start_soon(_call, i, http_client, veg_token, veg_session)
+                        else:
+                            tg.start_soon(
+                                _call, i, http_client, nonveg_token, nonveg_session
+                            )
+
+        self.client.portal.call(_run)
+        for i in range(6):
+            expected = ["R1"] if i % 2 == 0 else ["R2", "R1"]
+            self.assertEqual(results[i], expected)
 
     def test_official_streamable_http_client_end_to_end(self):
         veg_token = self._create_token(diet="veg")
@@ -473,7 +487,7 @@ class TestMCPFoundation(unittest.TestCase):
                 async with streamable_http_client(
                     "http://127.0.0.1:8000/mcp",
                     http_client=http_client,
-                ) as (read_stream, write_stream, _):
+                ) as (read_stream, write_stream):
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
                         tools_res = await session.list_tools()
@@ -485,13 +499,13 @@ class TestMCPFoundation(unittest.TestCase):
                             "search_restaurants",
                             {"city": "Bengaluru", "diet": "nonveg"},
                         )
-                        self.assertFalse(call_res.isError)
-                        data = call_res.structuredContent or json.loads(
+                        self.assertFalse(call_res.is_error)
+                        data = call_res.structured_content or json.loads(
                             call_res.content[0].text
                         )
                         self.assertEqual([r["id"] for r in data["restaurants"]], ["R1"])
 
-        anyio.run(_run)
+        self.client.portal.call(_run)
 
 
 if __name__ == "__main__":
