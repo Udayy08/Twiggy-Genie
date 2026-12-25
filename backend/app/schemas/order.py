@@ -2,7 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.cart import CartItemResponse
+from app.schemas.cart import CartItemResponse, DinerType
+from app.schemas.eval import DietType
 
 
 class OrderPreviewRequest(BaseModel):
@@ -34,3 +35,55 @@ class OrderPreviewResponse(BaseModel):
     delivery_fee: int = Field(..., ge=0)
     total_amount: int = Field(..., ge=0)
     requires_high_value_ack: bool
+
+
+class PlaceOrderRequest(BaseModel):
+    """Request payload for confirming a previewed order."""
+
+    confirmation_token: str = Field(..., min_length=1)
+    acknowledge_high_value: bool = False
+
+    @field_validator("confirmation_token")
+    @classmethod
+    def validate_confirmation_token(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("confirmation_token must not be empty")
+        return cleaned
+
+
+class OrderItemResponse(BaseModel):
+    """Placed order item with frozen catalog and diner restriction snapshots."""
+
+    id: str
+    dish_id: str | None
+    dish_name: str
+    dish_veg_type: str
+    dish_spice_level: int
+    dish_allergens: list[str]
+    quantity: int
+    unit_price: int
+    line_total: int
+    diner_name: str | None
+    diner_type: DinerType
+    diet: DietType
+    allergens: list[str]
+    max_spice_level: int | None = None
+
+
+class OrderResponse(BaseModel):
+    """Placed order response with frozen totals, ETA, and item breakdown."""
+
+    id: str
+    restaurant_id: str | None
+    restaurant_name: str
+    city: str
+    status: str
+    delivery_address: str | None
+    estimated_delivery_minutes: int
+    items: list[OrderItemResponse]
+    total_items: int = Field(..., ge=1)
+    subtotal: int = Field(..., ge=0)
+    delivery_fee: int = Field(..., ge=0)
+    total_amount: int = Field(..., ge=0)
+    created_at: datetime

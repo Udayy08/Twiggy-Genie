@@ -71,7 +71,17 @@ def validate_dish_for_diner(
         )
 
 
-def _load_active_cart(db: Session, user_id: str) -> Cart | None:
+def _load_active_cart(
+    db: Session,
+    user_id: str,
+    *,
+    for_update: bool = False,
+) -> Cart | None:
+    """Load the user's active cart, optionally locking the Cart row with FOR UPDATE.
+
+    Note: PostgreSQL enforces row-level SELECT FOR UPDATE locks; SQLite ignores
+    FOR UPDATE and relies on database-level write locking.
+    """
     stmt = (
         select(Cart)
         .options(
@@ -80,12 +90,19 @@ def _load_active_cart(db: Session, user_id: str) -> Cart | None:
         )
         .where(Cart.user_id == user_id, Cart.status == "active")
     )
+    if for_update:
+        stmt = stmt.with_for_update()
     return db.scalar(stmt)
 
 
-def get_or_create_active_cart(db: Session, user: User) -> Cart:
+def get_or_create_active_cart(
+    db: Session,
+    user: User,
+    *,
+    for_update: bool = False,
+) -> Cart:
     """Return the user's active cart, creating an empty one if none exists."""
-    cart = _load_active_cart(db, user.id)
+    cart = _load_active_cart(db, user.id, for_update=for_update)
     if cart is not None:
         return cart
 
@@ -95,15 +112,19 @@ def get_or_create_active_cart(db: Session, user: User) -> Cart:
         db.commit()
     except IntegrityError:
         db.rollback()
-        existing_cart = _load_active_cart(db, user.id)
+        existing_cart = _load_active_cart(db, user.id, for_update=for_update)
         if existing_cart is not None:
             return existing_cart
         raise
-    return _load_active_cart(db, user.id)  # type: ignore[return-value]
+    return _load_active_cart(db, user.id, for_update=for_update)  # type: ignore[return-value]
 
 
 def add_cart_item(db: Session, user: User, payload: AddCartItemRequest) -> Cart:
     """Validate diner safety and add or merge an item into the user's active cart."""
+    cart = get_or_create_active_cart(db, user, for_update=True)
+    if cart.status != "active":
+        raise CartValidationError("Cart is no longer active.")
+
     dish = db.scalar(
         select(Dish)
         .options(selectinload(Dish.restaurant))
@@ -133,8 +154,6 @@ def add_cart_item(db: Session, user: User, payload: AddCartItemRequest) -> Cart:
         effective_allergens,
         max_spice_level=payload.max_spice_level,
     )
-
-    cart = get_or_create_active_cart(db, user)
 
     if cart.restaurant_id is not None and cart.restaurant_id != dish.restaurant_id:
         raise CartConflictError(
@@ -190,18 +209,12 @@ def update_cart_item_quantity(
     item_id: str,
     quantity: int,
 ) -> Cart:
-    """Update quantity for an owned active-cart item after revalidating availability and safety."""
-    stmt = (
-        select(CartItem)
-        .join(Cart, CartItem.cart_id == Cart.id)
-        .options(selectinload(CartItem.dish).selectinload(Dish.restaurant))
-        .where(
-            CartItem.id == item_id,
-            Cart.user_id == user.id,
-            Cart.status == "active",
-        )
-    )
-    item = db.scalar(stmt)
+    """Update quantity for an owned active-cart item after locking Cart and revalidating."""
+    cart = _load_active_cart(db, user.id, for_update=True)
+    if cart is None or cart.status != "active":
+        raise CartNotFoundError(f"Cart item '{item_id}' not found.")
+
+    item = next((row for row in cart.items if row.id == item_id), None)
     if item is None:
         raise CartNotFoundError(f"Cart item '{item_id}' not found.")
 
@@ -222,28 +235,22 @@ def update_cart_item_quantity(
 
 
 def remove_cart_item(db: Session, user: User, item_id: str) -> Cart:
-    """Remove an owned item from the active cart and reset restaurant_id if empty."""
-    stmt = (
-        select(CartItem)
-        .join(Cart, CartItem.cart_id == Cart.id)
-        .where(
-            CartItem.id == item_id,
-            Cart.user_id == user.id,
-            Cart.status == "active",
-        )
-    )
-    item = db.scalar(stmt)
+    """Remove an owned item from the locked active cart and reset restaurant_id if empty."""
+    cart = _load_active_cart(db, user.id, for_update=True)
+    if cart is None or cart.status != "active":
+        raise CartNotFoundError(f"Cart item '{item_id}' not found.")
+
+    item = next((row for row in cart.items if row.id == item_id), None)
     if item is None:
         raise CartNotFoundError(f"Cart item '{item_id}' not found.")
 
-    cart = db.get(Cart, item.cart_id)
     db.delete(item)
     db.flush()
 
     remaining_count = db.scalar(
-        select(CartItem.id).where(CartItem.cart_id == item.cart_id).limit(1)
+        select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1)
     )
-    if remaining_count is None and cart is not None:
+    if remaining_count is None:
         cart.restaurant_id = None
 
     db.commit()
@@ -251,8 +258,10 @@ def remove_cart_item(db: Session, user: User, item_id: str) -> Cart:
 
 
 def clear_cart(db: Session, user: User) -> Cart:
-    """Remove all items from the user's active cart and reset restaurant_id."""
-    cart = get_or_create_active_cart(db, user)
+    """Remove all items from the user's locked active cart and reset restaurant_id."""
+    cart = get_or_create_active_cart(db, user, for_update=True)
+    if cart.status != "active":
+        raise CartValidationError("Cart is no longer active.")
     for item in list(cart.items):
         db.delete(item)
     cart.restaurant_id = None
