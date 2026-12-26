@@ -9,14 +9,7 @@ from app.api.eval import router as eval_router
 from app.api.orders import router as orders_router
 from app.api.restaurants import router as restaurants_router
 from app.database import Base, engine
-from app.mcp import create_mcp_asgi_app, mcp
-
-
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    async with mcp.session_manager.run():
-        yield
+from app.mcp import create_mcp_asgi_app, create_mcp_server
 
 
 class _MCPPathMiddleware:
@@ -32,22 +25,36 @@ class _MCPPathMiddleware:
         await self.asgi_app(scope, receive, send)
 
 
-app = FastAPI(
-    title="Twiggy Genie Commerce API",
-    description="Commerce backend for the Twiggy Genie MCP food-ordering agent.",
-    version="0.1.0",
-    lifespan=lifespan,
-)
+def create_app() -> FastAPI:
+    """Create a FastAPI application with an isolated MCPServer session manager."""
+    mcp_server = create_mcp_server()
 
-app.add_middleware(_MCPPathMiddleware)
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        Base.metadata.create_all(bind=engine)
+        async with mcp_server.session_manager.run():
+            yield
 
-app.include_router(eval_router)
-app.include_router(restaurants_router)
-app.include_router(cart_router)
-app.include_router(orders_router)
-app.mount("/mcp", create_mcp_asgi_app())
+    application = FastAPI(
+        title="Twiggy Genie Commerce API",
+        description="Commerce backend for the Twiggy Genie MCP food-ordering agent.",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    application.add_middleware(_MCPPathMiddleware)
+
+    application.include_router(eval_router)
+    application.include_router(restaurants_router)
+    application.include_router(cart_router)
+    application.include_router(orders_router)
+    application.mount("/mcp", create_mcp_asgi_app(mcp_server))
+
+    @application.get("/health", tags=["Health"])
+    def health_check():
+        return {"status": "ok", "service": "twiggy-commerce-api"}
+
+    return application
 
 
-@app.get("/health", tags=["Health"])
-def health_check():
-    return {"status": "ok", "service": "twiggy-commerce-api"}
+app = create_app()

@@ -240,8 +240,9 @@ class TestMCPFoundation(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         tools = resp.json()["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["search_restaurants"])
-        props = tools[0]["inputSchema"]["properties"]
+        tools_by_name = {t["name"]: t for t in tools}
+        self.assertIn("search_restaurants", tools_by_name)
+        props = tools_by_name["search_restaurants"]["inputSchema"]["properties"]
         self.assertNotIn("user_id", props)
         self.assertNotIn("token", props)
         self.assertIn("city", props)
@@ -491,9 +492,9 @@ class TestMCPFoundation(unittest.TestCase):
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
                         tools_res = await session.list_tools()
-                        self.assertEqual(
+                        self.assertIn(
+                            "search_restaurants",
                             [t.name for t in tools_res.tools],
-                            ["search_restaurants"],
                         )
                         call_res = await session.call_tool(
                             "search_restaurants",

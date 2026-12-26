@@ -1,3 +1,3 @@
-from app.mcp.server import create_mcp_asgi_app, mcp
+from app.mcp.server import create_mcp_asgi_app, create_mcp_server, mcp
 
-__all__ = ["create_mcp_asgi_app", "mcp"]
+__all__ = ["create_mcp_asgi_app", "create_mcp_server", "mcp"]
